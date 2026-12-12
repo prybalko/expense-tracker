@@ -129,6 +129,11 @@ func main() {
 		log.Fatalf("Failed to initialize static handler: %v", err)
 	}
 
+	trustedProxies, err := api.ParseTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		log.Fatalf("TRUSTED_PROXY_CIDRS: %v", err)
+	}
+
 	dbPath := os.Getenv("DB_PATH")
 	if dbPath == "" {
 		dbPath = "expenses.db"
@@ -144,7 +149,7 @@ func main() {
 
 	secureCookie := os.Getenv("SECURE_COOKIE") == "true"
 
-	apiHandler := api.NewRouter(db, secureCookie)
+	apiHandler := api.NewRouter(db, secureCookie, trustedProxies)
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", apiHandler)

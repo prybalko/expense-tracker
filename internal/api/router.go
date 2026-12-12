@@ -2,16 +2,21 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
+	"expense-tracker/internal/auth"
 	"expense-tracker/internal/storage"
 )
 
 // Server bundles the dependencies the JSON handlers need.
 type Server struct {
-	db           *storage.DB
-	secureCookie bool
+	db             *storage.DB
+	secureCookie   bool
+	trustedProxies []netip.Prefix
+	limiter        *loginLimiter
+	checkPassword  func(password, hash string) bool
 
 	// renewMu/lastRenewal single-flight session renewal writes.
 	renewMu     sync.Mutex
@@ -19,17 +24,20 @@ type Server struct {
 }
 
 // NewServer constructs a Server.
-func NewServer(db *storage.DB, secureCookie bool) *Server {
+func NewServer(db *storage.DB, secureCookie bool, trustedProxies []netip.Prefix) *Server {
 	return &Server{
-		db:           db,
-		secureCookie: secureCookie,
-		lastRenewal:  make(map[string]time.Time),
+		db:             db,
+		secureCookie:   secureCookie,
+		trustedProxies: trustedProxies,
+		limiter:        newLoginLimiter(time.Now),
+		checkPassword:  auth.CheckPassword,
+		lastRenewal:    make(map[string]time.Time),
 	}
 }
 
 // NewRouter wires every /api/* route.
-func NewRouter(db *storage.DB, secureCookie bool) http.Handler {
-	s := NewServer(db, secureCookie)
+func NewRouter(db *storage.DB, secureCookie bool, trustedProxies []netip.Prefix) http.Handler {
+	s := NewServer(db, secureCookie, trustedProxies)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)

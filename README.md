@@ -68,13 +68,14 @@ go build -o expense-tracker ./cmd/server
 
 ## Configuration
 
-| Variable         | Default       | Purpose                                |
-| :--------------- | :------------ | :------------------------------------- |
-| `PORT`           | `8080`        | HTTP port                              |
-| `DB_PATH`        | `expenses.db` | SQLite file                            |
-| `SECURE_COOKIE`  | `false`       | Set for HTTPS deployments              |
-| `ADMIN_USER`     | `admin`       | Bootstrap admin (created on first run) |
-| `ADMIN_PASSWORD` | *random*      | Printed to logs if unset               |
+| Variable              | Default       | Purpose                                                        |
+| :-------------------- | :------------ | :------------------------------------------------------------- |
+| `PORT`                | `8080`        | HTTP port                                                      |
+| `DB_PATH`             | `expenses.db` | SQLite file                                                    |
+| `SECURE_COOKIE`       | `false`       | Set for HTTPS deployments                                      |
+| `ADMIN_USER`          | `admin`       | Bootstrap admin (created on first run)                         |
+| `ADMIN_PASSWORD`      | *random*      | Printed to logs if unset                                       |
+| `TRUSTED_PROXY_CIDRS` | *empty*       | Comma-separated proxy CIDRs whose `X-Forwarded-For` is trusted |
 
 ## Snapshot recovery
 

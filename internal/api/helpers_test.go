@@ -52,7 +52,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	return &testEnv{
 		t:      t,
 		db:     db,
-		server: NewServer(db, false),
+		server: NewServer(db, false, nil),
 		user:   user,
 		token:  token,
 	}
@@ -71,7 +71,7 @@ func (e *testEnv) withUser(req *http.Request) *http.Request {
 }
 
 func (e *testEnv) router() http.Handler {
-	return NewRouter(e.db, false)
+	return NewRouter(e.db, false, nil)
 }
 
 func buildRequest(t *testing.T, method, target string, body any) *http.Request {
