@@ -48,7 +48,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r, s.trustedProxies)
 	ipK, userK := ipKey(ip), userKey(username)
 	if wait := s.limiter.retryAfter(ipK, userK); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		secs := int(math.Ceil(wait.Seconds()))
+		//nolint:gosec // Log injection mitigated by quoting
+		log.Printf("api: login blocked ip=%q user=%q retry_after=%ds", ip, truncate(username), secs)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		writeError(w, http.StatusTooManyRequests, "too many login attempts, try again later")
 		return
 	}
@@ -64,12 +67,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		hash = user.PasswordHash
 	}
 	if !s.checkPassword(req.Password, hash) || err != nil {
-		ipBlock := s.limiter.fail(ipK, loginIPThreshold)
-		userBlock := s.limiter.fail(userK, loginUserThreshold)
-		if block := max(ipBlock, userBlock); block > 0 {
-			//nolint:gosec // Log injection mitigated by quoting
-			log.Printf("api: login blocked ip=%q user=%q for %s", ip, username, block)
-		}
+		s.limiter.fail(ipK, loginIPThreshold)
+		s.limiter.fail(userK, loginUserThreshold)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}

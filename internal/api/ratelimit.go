@@ -37,15 +37,15 @@ func newLoginLimiter(now func() time.Time) *loginLimiter {
 	return &loginLimiter{now: now, entries: make(map[string]*limitEntry), maxKeys: loginMaxKeys}
 }
 
-func ipKey(ip string) string { return limitKey("ip:" + ip) }
+func ipKey(ip string) string { return truncate("ip:" + ip) }
 
-func userKey(username string) string { return limitKey("user:" + username) }
+func userKey(username string) string { return truncate("user:" + username) }
 
-func limitKey(k string) string {
-	if len(k) > loginMaxKeyLen {
-		return k[:loginMaxKeyLen]
+func truncate(s string) string {
+	if len(s) > loginMaxKeyLen {
+		return s[:loginMaxKeyLen]
 	}
-	return k
+	return s
 }
 
 // retryAfter returns the longest remaining block across keys, or 0.
