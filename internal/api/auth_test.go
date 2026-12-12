@@ -4,9 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"expense-tracker/internal/auth"
+	"expense-tracker/internal/storage"
 )
 
 func TestHandleLogin(t *testing.T) {
@@ -81,15 +86,20 @@ func TestHandleLogin(t *testing.T) {
 }
 
 type passwordSpy struct {
+	mu     sync.Mutex
 	calls  int
 	hashes []string
+	delay  time.Duration
 }
 
 func (env *testEnv) spyPasswords() *passwordSpy {
 	spy := &passwordSpy{}
 	env.server.checkPassword = func(password, hash string) bool {
+		spy.mu.Lock()
 		spy.calls++
 		spy.hashes = append(spy.hashes, hash)
+		spy.mu.Unlock()
+		time.Sleep(spy.delay)
 		return hash == env.user.PasswordHash && password == "hunter2"
 	}
 	return spy
@@ -162,6 +172,40 @@ func TestLoginUnknownUserRunsDummyBcrypt(t *testing.T) {
 	}
 	if rec := env.login("bob", "hunter2"); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("unknown user not limited: got %d want 429", rec.Code)
+	}
+}
+
+func TestLoginParallelBurstIsBounded(t *testing.T) {
+	env := newTestEnv(t)
+	// Each pooled connection to :memory: is a separate empty DB, so parallel requests need a file.
+	db, err := storage.NewDB(filepath.Join(t.TempDir(), "burst.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	env.server.db = db
+	spy := env.spyPasswords()
+	spy.delay = 20 * time.Millisecond
+	body := map[string]string{"username": "bob", "password": "wrong"}
+	var wg sync.WaitGroup
+	for range 50 {
+		req := buildRequest(t, http.MethodPost, "/api/auth/login", body)
+		wg.Go(func() { env.server.handleLogin(httptest.NewRecorder(), req) })
+	}
+	wg.Wait()
+	if limit := loginUserThreshold + loginMaxConcurrent; spy.calls > limit {
+		t.Fatalf("bcrypt calls: got %d want <= %d", spy.calls, limit)
+	}
+}
+
+func TestLoginRejectsLongUsername(t *testing.T) {
+	env := newTestEnv(t)
+	spy := env.spyPasswords()
+	if rec := env.login(strings.Repeat("a", maxUsernameLen+1), "x"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("got %d want 400", rec.Code)
+	}
+	if spy.calls != 0 {
+		t.Fatal("bcrypt ran for an oversized username")
 	}
 }
 

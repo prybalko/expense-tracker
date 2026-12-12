@@ -15,7 +15,9 @@ type Server struct {
 	db             *storage.DB
 	secureCookie   bool
 	trustedProxies []netip.Prefix
-	limiter        *loginLimiter
+	ipLimiter      *limiter
+	userLimiter    *limiter
+	loginSlots     chan struct{}
 	checkPassword  func(password, hash string) bool
 
 	// renewMu/lastRenewal single-flight session renewal writes.
@@ -29,7 +31,9 @@ func NewServer(db *storage.DB, secureCookie bool, trustedProxies []netip.Prefix)
 		db:             db,
 		secureCookie:   secureCookie,
 		trustedProxies: trustedProxies,
-		limiter:        newLoginLimiter(time.Now),
+		ipLimiter:      newLimiter(loginIPThreshold, time.Now),
+		userLimiter:    newLimiter(loginUserThreshold, time.Now),
+		loginSlots:     make(chan struct{}, loginMaxConcurrent),
 		checkPassword:  auth.CheckPassword,
 		lastRenewal:    make(map[string]time.Time),
 	}

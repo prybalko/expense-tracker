@@ -14,7 +14,7 @@ import (
 	"expense-tracker/internal/auth"
 )
 
-// Unknown users still pay for one bcrypt so timing does not reveal valid usernames.
+// Unknown users still run bcrypt so timing does not reveal valid usernames.
 var dummyHash = sync.OnceValue(func() string {
 	hash, err := auth.HashPassword("dummy-password-for-timing")
 	if err != nil {
@@ -45,12 +45,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(username) > maxUsernameLen {
+		writeError(w, http.StatusBadRequest, "invalid username or password")
+		return
+	}
+
+	// Check the limiter only after taking a slot, so a burst cannot pass it in parallel.
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	case <-r.Context().Done():
+		return
+	}
+
 	ip := clientIP(r, s.trustedProxies)
-	ipK, userK := ipKey(ip), userKey(username)
-	if wait := s.limiter.retryAfter(ipK, userK); wait > 0 {
+	if wait := max(s.ipLimiter.retryAfter(ip), s.userLimiter.retryAfter(username)); wait > 0 {
 		secs := int(math.Ceil(wait.Seconds()))
 		//nolint:gosec // Log injection mitigated by quoting
-		log.Printf("api: login blocked ip=%q user=%q retry_after=%ds", ip, truncate(username), secs)
+		log.Printf("api: login blocked ip=%q user=%q retry_after=%ds", ip, username, secs)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		writeError(w, http.StatusTooManyRequests, "too many login attempts, try again later")
 		return
@@ -67,12 +79,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		hash = user.PasswordHash
 	}
 	if !s.checkPassword(req.Password, hash) || err != nil {
-		s.limiter.fail(ipK, loginIPThreshold)
-		s.limiter.fail(userK, loginUserThreshold)
+		s.ipLimiter.fail(ip)
+		s.userLimiter.fail(username)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	s.limiter.reset(userK)
+	s.userLimiter.reset(username)
 
 	token, err := auth.GenerateSessionToken()
 	if err != nil {
