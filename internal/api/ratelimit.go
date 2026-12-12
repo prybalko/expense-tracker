@@ -43,7 +43,8 @@ func userKey(username string) string { return truncate("user:" + username) }
 
 func truncate(s string) string {
 	if len(s) > loginMaxKeyLen {
-		return s[:loginMaxKeyLen]
+		// Clone so the map key does not pin the full attacker-sized string.
+		return strings.Clone(s[:loginMaxKeyLen])
 	}
 	return s
 }
