@@ -29,7 +29,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
-        navigateFallback: '/index.html',
+        modifyURLPrefix: { 'index.html': '/' },
+        navigateFallback: '/',
         navigateFallbackDenylist: [/^\/api\//],
         // List is StaleWhileRevalidate for instant paint; ResumeSync's delta
         // catches up. Detail is NetworkFirst so an edit opens the latest row.
