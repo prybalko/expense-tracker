@@ -21,6 +21,8 @@ func TestSPAHandler_ServesEmbeddedIndex(t *testing.T) {
 		path string
 	}{
 		{"root", "/"},
+		{"service worker fallback", "/index.html"},
+		{"versioned index", "/index.html?v=1"},
 		{"unknown deep path falls back to index", "/expenses/123"},
 		{"unknown sibling falls back to index", "/insights"},
 	}
@@ -33,6 +35,7 @@ func TestSPAHandler_ServesEmbeddedIndex(t *testing.T) {
 			h.ServeHTTP(w, req)
 
 			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, "no-cache", w.Header().Get("Cache-Control"))
 			assert.Contains(t, w.Header().Get("Content-Type"), "text/html")
 			body := w.Body.String()
 			assert.True(t, strings.HasPrefix(strings.TrimSpace(body), "<!doctype html>"),

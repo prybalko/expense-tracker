@@ -88,7 +88,8 @@ func newSPAHandler(distFS embed.FS) (http.Handler, error) {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		urlPath := strings.TrimPrefix(r.URL.Path, "/")
-		if urlPath == "" {
+		// http.FileServer redirects /index.html, which breaks service worker navigations on cache misses.
+		if urlPath == "" || urlPath == "index.html" {
 			serveIndex(w)
 			return
 		}

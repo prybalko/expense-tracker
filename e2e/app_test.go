@@ -106,6 +106,34 @@ func dayISO(day int) string {
 	return fmt.Sprintf("%04d-%02d-%02d", now.Year(), int(now.Month()), day)
 }
 
+func (s *E2ETestSuite) TestServiceWorkerNavigationAfterCacheEviction() {
+	page, err := s.browser.NewPage()
+	s.Require().NoError(err)
+	defer page.Close()
+	page.SetDefaultTimeout(10000)
+
+	_, err = page.Goto(appURL + "/login")
+	s.Require().NoError(err)
+	_, err = page.WaitForFunction("() => !!navigator.serviceWorker.controller", nil)
+	s.Require().NoError(err)
+
+	err = page.Context().SetOffline(true)
+	s.Require().NoError(err)
+	resp, err := page.Goto(appURL + "/login?offline")
+	s.Require().NoError(err)
+	s.Require().True(resp.FromServiceWorker())
+	s.Require().NoError(s.expect.Locator(page.Locator(tid("login-form"))).ToBeVisible())
+
+	err = page.Context().SetOffline(false)
+	s.Require().NoError(err)
+	_, err = page.Evaluate("async () => Promise.all((await caches.keys()).map(key => caches.delete(key)))")
+	s.Require().NoError(err)
+	resp, err = page.Goto(appURL + "/login?evicted")
+	s.Require().NoError(err)
+	s.Require().True(resp.FromServiceWorker())
+	s.Require().NoError(s.expect.Locator(page.Locator(tid("login-form"))).ToBeVisible())
+}
+
 func (s *E2ETestSuite) TestCompleteUserFlow() {
 	s.login()
 
