@@ -1,4 +1,4 @@
-import { request, requestWithMeta } from "./client";
+import { request } from "./client";
 import type {
   CreateExpenseInput,
   Expense,
@@ -7,13 +7,21 @@ import type {
   UpdateExpenseInput,
 } from "../types";
 
-export function listExpenses(): Promise<ExpensePage> {
-  return request<ExpensePage>("/api/expenses");
+const generationHeader = "X-Ledger-Generation";
+
+export function listExpenses(signal: AbortSignal): Promise<ExpensePage> {
+  return request("/api/expenses", { signal });
 }
 
-export function listChanges(since: string): Promise<ExpenseChanges> {
-  return request<ExpenseChanges>("/api/expenses/changes", {
-    query: { since },
+export function listChanges(
+  { serverTime, generation, baseGeneration }: ExpensePage,
+  signal: AbortSignal,
+): Promise<ExpenseChanges> {
+  return request("/api/expenses/changes", {
+    query: { since: serverTime, after: baseGeneration },
+    headers: { [generationHeader]: generation },
+    timeoutMs: 10_000,
+    signal,
   });
 }
 
@@ -21,37 +29,42 @@ export function getExpense(id: number): Promise<Expense> {
   return request<Expense>(`/api/expenses/${id}`);
 }
 
-export type ExpenseWriteResult<T> = {
-  data: T;
-  serverTime: string | null;
-};
+export type ExpenseWrite = Pick<ExpenseChanges, "updated" | "deletedIds" | "generation">;
 
-export async function createExpense(
-  input: CreateExpenseInput,
-): Promise<ExpenseWriteResult<Expense>> {
-  const { data, meta } = await requestWithMeta<Expense>("/api/expenses", {
-    method: "POST",
-    body: input,
+async function writeExpense(
+  method: "POST" | "PATCH" | "DELETE",
+  generation: string | undefined,
+  id?: number,
+  body?: CreateExpenseInput | UpdateExpenseInput,
+): Promise<ExpenseWrite> {
+  let nextGeneration = "";
+  const path = id === undefined ? "/api/expenses" : `/api/expenses/${id}`;
+  const row = await request<Expense | void>(path, {
+    method,
+    body,
+    headers: generation ? { [generationHeader]: generation } : {},
+    onSuccessHeaders: (headers) => {
+      nextGeneration = headers.get(generationHeader) ?? "";
+    },
   });
-  return { data, serverTime: meta.serverTime };
+  return {
+    updated: row ? [row] : [],
+    deletedIds: method === "DELETE" && id !== undefined ? [id] : [],
+    generation: nextGeneration,
+  };
 }
 
-export async function updateExpense(
-  id: number,
-  input: UpdateExpenseInput,
-): Promise<ExpenseWriteResult<Expense>> {
-  const { data, meta } = await requestWithMeta<Expense>(
-    `/api/expenses/${id}`,
-    { method: "PATCH", body: input },
-  );
-  return { data, serverTime: meta.serverTime };
+export function createExpense(input: CreateExpenseInput, generation?: string) {
+  return writeExpense("POST", generation, undefined, input);
 }
 
-export async function deleteExpense(
-  id: number,
-): Promise<ExpenseWriteResult<void>> {
-  const { data, meta } = await requestWithMeta<void>(`/api/expenses/${id}`, {
-    method: "DELETE",
-  });
-  return { data, serverTime: meta.serverTime };
+export function updateExpense(
+  { id, patch }: { id: number; patch: UpdateExpenseInput },
+  generation?: string,
+) {
+  return writeExpense("PATCH", generation, id, patch);
+}
+
+export function deleteExpense(id: number, generation?: string) {
+  return writeExpense("DELETE", generation, id);
 }

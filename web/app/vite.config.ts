@@ -32,19 +32,7 @@ export default defineConfig({
         modifyURLPrefix: { 'index.html': '/' },
         navigateFallback: '/',
         navigateFallbackDenylist: [/^\/api\//],
-        // List is StaleWhileRevalidate for instant paint; ResumeSync's delta
-        // catches up. Detail is NetworkFirst so an edit opens the latest row.
-        // Writes have no rule and must fail offline rather than fake success.
         runtimeCaching: [
-          {
-            urlPattern: /\/api\/expenses(\?.*)?$/,
-            method: 'GET',
-            handler: 'StaleWhileRevalidate',
-            options: {
-              cacheName: 'api-expenses',
-              expiration: { maxEntries: 50 },
-            },
-          },
           {
             urlPattern: /\/api\/expenses\/\d+$/,
             method: 'GET',

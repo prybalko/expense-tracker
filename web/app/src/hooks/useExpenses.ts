@@ -1,10 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   useMutation,
   useQuery,
   useQueryClient,
-  type QueryClient,
-  type UseMutationResult,
+  queryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -13,19 +12,16 @@ import {
   listChanges,
   listExpenses,
   updateExpense,
-  type ExpenseWriteResult,
+  type ExpenseWrite,
 } from "../api/expenses";
+import { ApiError } from "../api/client";
 import { getMe } from "../api/auth";
 import type {
-  CreateExpenseInput,
+  ExpensePage,
   Expense,
-  Insights,
-  UpdateExpenseInput,
   User,
 } from "../types";
-import { deriveInsights } from "../insights/derive";
 
-// The only expenses cache; every screen derives its view from it.
 export const expensesQueryKey = ["expenses"] as const;
 
 export const currentUserQueryKey = ["auth", "me"] as const;
@@ -45,109 +41,51 @@ export function isOwnExpense(e: Expense, me: User | null | undefined): boolean {
   return e.user_id == null || (me != null && e.user_id === me.id);
 }
 
-// Server time (RFC3339Nano) of the last full or diff sync. Mutations must not
-// advance it: their server time would skip rows other users wrote meanwhile.
-export const lastSyncKey = ["expenses", "lastSyncAt"] as const;
-
-// Must mirror the server's (date DESC, id DESC) order.
-function sortExpenses(arr: Expense[]): Expense[] {
-  const out = [...arr];
-  out.sort((a, b) => {
-    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
-    return b.id - a.id;
-  });
-  return out;
-}
-
-function upsertExpense(prev: Expense[] | undefined, next: Expense): Expense[] {
-  const base = prev ?? [];
-  const without = base.filter((e) => e.id !== next.id);
-  return sortExpenses([...without, next]);
-}
-
 export function mergeChanges(
   prev: Expense[] | undefined,
   updated: Expense[],
   deletedIds: number[],
 ): Expense[] {
   const base = prev ?? [];
-  const deletedSet = new Set(deletedIds);
-  const updatedById = new Map(
-    updated.filter((e) => !deletedSet.has(e.id)).map((e) => [e.id, e]),
+  if (!updated.length && !deletedIds.length) return base;
+  const rows = new Map(base.map((row) => [row.id, row]));
+  for (const row of updated) rows.set(row.id, row);
+  for (const id of deletedIds) rows.delete(id);
+  return [...rows.values()].sort((a, b) =>
+    a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1,
   );
-  const out: Expense[] = [];
-  for (const e of base) {
-    if (deletedSet.has(e.id)) continue;
-    const replacement = updatedById.get(e.id);
-    if (replacement) {
-      out.push(replacement);
-      updatedById.delete(e.id);
-    } else {
-      out.push(e);
+}
+
+export const ledgerQuery = queryOptions({
+  queryKey: expensesQueryKey,
+  queryFn: async ({ client, signal }): Promise<ExpensePage> => {
+    const page = client.getQueryData<ExpensePage>(expensesQueryKey);
+    if (!page?.generation) return listExpenses(signal);
+    try {
+      const changes = await listChanges(page, signal);
+      return {
+        items: mergeChanges(page.items, changes.updated, changes.deletedIds),
+        serverTime: changes.serverTime,
+        generation: changes.generation,
+      };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 412) return listExpenses(signal);
+      throw error;
     }
-  }
-  for (const fresh of updatedById.values()) {
-    out.push(fresh);
-  }
-  return sortExpenses(out);
+  },
+  retry: false,
+  networkMode: "always",
+  refetchOnReconnect: false,
+  staleTime: Infinity,
+  gcTime: Infinity,
+});
+
+function items(page: ExpensePage) {
+  return page.items;
 }
 
-function advanceLastSync(qc: QueryClient, serverTime: string | null): void {
-  if (!serverTime) return;
-  // Nothing observes this key, so the default 5-minute gcTime would drop it
-  // and silently turn every later sync into a no-op.
-  qc.setQueryDefaults(lastSyncKey, { gcTime: Infinity });
-  const current = qc.getQueryData<string>(lastSyncKey);
-  // Only move forward; a late response must not rewind it. Both are RFC3339Nano UTC.
-  if (!current || serverTime > current) {
-    qc.setQueryData<string>(lastSyncKey, serverTime);
-  }
-}
-
-// Fetched once per session; later refreshes go through useSyncExpenses.
-export function useAllExpenses(): UseQueryResult<Expense[], Error> {
-  const qc = useQueryClient();
-  return useQuery<Expense[], Error>({
-    queryKey: expensesQueryKey,
-    queryFn: async () => {
-      const page = await listExpenses();
-      advanceLastSync(qc, page.serverTime);
-      return sortExpenses(page.items);
-    },
-    staleTime: Infinity,
-    gcTime: Infinity,
-  });
-}
-
-export type SyncExpensesMutation = UseMutationResult<void, Error, void, unknown>;
-
-export function useSyncExpenses(): SyncExpensesMutation {
-  const qc = useQueryClient();
-  return useMutation<void, Error, void>({
-    mutationKey: ["expenses", "sync"],
-    mutationFn: async () => {
-      const since = qc.getQueryData<string>(lastSyncKey);
-      if (!since) return;
-      const changes = await listChanges(since);
-      qc.setQueryData<Expense[]>(expensesQueryKey, (prev) =>
-        mergeChanges(prev, changes.updated, changes.deletedIds),
-      );
-      advanceLastSync(qc, changes.serverTime);
-    },
-  });
-}
-
-export function useInsightsFor(
-  year: number,
-  month: number,
-  today: Date,
-): { data: Insights | undefined } {
-  const query = useAllExpenses();
-  const data = useMemo(() => {
-    if (!query.data) return undefined;
-    return deriveInsights(query.data, year, month, today);
-  }, [query.data, year, month, today]);
-  return { data };
+export function useAllExpenses() {
+  return useQuery({ ...ledgerQuery, select: items });
 }
 
 export function useCategoryView(
@@ -195,67 +133,45 @@ export function useCategoryView(
   };
 }
 
-export type CreateExpenseMutation = UseMutationResult<
-  ExpenseWriteResult<Expense>,
-  Error,
-  CreateExpenseInput,
-  unknown
->;
-
-export type UpdateExpenseMutation = UseMutationResult<
-  ExpenseWriteResult<Expense>,
-  Error,
-  { id: number; patch: UpdateExpenseInput },
-  unknown
->;
-
-export type DeleteExpenseMutation = UseMutationResult<
-  ExpenseWriteResult<void>,
-  Error,
-  number,
-  unknown
->;
-
-// No optimistic updates: the cache only holds rows the server confirmed.
-export function useCreateExpense(): CreateExpenseMutation {
+function useExpenseWrite<T>(
+  write: (input: T, generation?: string) => Promise<ExpenseWrite>,
+) {
   const qc = useQueryClient();
-  return useMutation<ExpenseWriteResult<Expense>, Error, CreateExpenseInput>({
-    mutationKey: ["expenses", "create"],
-    mutationFn: (input) => createExpense(input),
-    onSuccess: ({ data }) => {
-      qc.setQueryData<Expense[]>(expensesQueryKey, (prev) =>
-        upsertExpense(prev, data),
+  const filter = { queryKey: expensesQueryKey };
+  // An open edit form can outlive a restore that reuses its row ID.
+  const [openedAt] = useState(() => qc.getQueryData<ExpensePage>(expensesQueryKey)?.generation);
+  return useMutation({
+    mutationFn: (input: T) =>
+      write(input, openedAt ?? qc.getQueryData<ExpensePage>(expensesQueryKey)?.generation),
+    onSuccess: async ({ updated, deletedIds, generation }) => {
+      // A settled request can still be waiting to publish its result.
+      const reading = qc.isFetching(filter) > 0;
+      if (reading) await qc.cancelQueries(filter);
+      const page = qc.setQueryData<ExpensePage>(expensesQueryKey, (prev) =>
+        prev && {
+          ...prev,
+          // Keep the last complete sync as the starting point for peer changes.
+          baseGeneration: prev.baseGeneration ?? prev.generation,
+          generation,
+          items: mergeChanges(prev.items, updated, deletedIds),
+        },
       );
+      if (reading || !page?.generation) void qc.refetchQueries(filter);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 412) void qc.refetchQueries(filter);
     },
   });
 }
 
-export function useUpdateExpense(): UpdateExpenseMutation {
-  const qc = useQueryClient();
-  return useMutation<
-    ExpenseWriteResult<Expense>,
-    Error,
-    { id: number; patch: UpdateExpenseInput }
-  >({
-    mutationKey: ["expenses", "update"],
-    mutationFn: ({ id, patch }) => updateExpense(id, patch),
-    onSuccess: ({ data }) => {
-      qc.setQueryData<Expense[]>(expensesQueryKey, (prev) =>
-        upsertExpense(prev, data),
-      );
-    },
-  });
+export function useCreateExpense() {
+  return useExpenseWrite(createExpense);
 }
 
-export function useDeleteExpense(): DeleteExpenseMutation {
-  const qc = useQueryClient();
-  return useMutation<ExpenseWriteResult<void>, Error, number>({
-    mutationKey: ["expenses", "delete"],
-    mutationFn: (id) => deleteExpense(id),
-    onSuccess: (_result, id) => {
-      qc.setQueryData<Expense[]>(expensesQueryKey, (prev) =>
-        (prev ?? []).filter((e) => e.id !== id),
-      );
-    },
-  });
+export function useUpdateExpense() {
+  return useExpenseWrite(updateExpense);
+}
+
+export function useDeleteExpense() {
+  return useExpenseWrite(deleteExpense);
 }

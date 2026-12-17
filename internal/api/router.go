@@ -37,14 +37,21 @@ func NewRouter(db *storage.DB, secureCookie bool) http.Handler {
 	protected := func(h http.HandlerFunc) http.Handler {
 		return s.authMiddleware(h)
 	}
+	write := func(h http.HandlerFunc) http.Handler {
+		return protected(func(w http.ResponseWriter, r *http.Request) {
+			if s.checkGeneration(w, r) {
+				h(w, r)
+			}
+		})
+	}
 	mux.Handle("POST /api/auth/logout", protected(s.handleLogout))
 	mux.Handle("GET /api/auth/me", protected(s.handleMe))
 	mux.Handle("GET /api/expenses", protected(s.handleListExpenses))
 	mux.Handle("GET /api/expenses/changes", protected(s.handleListChanges))
 	mux.Handle("GET /api/expenses/{id}", protected(s.handleGetExpense))
-	mux.Handle("POST /api/expenses", protected(s.handleCreateExpense))
-	mux.Handle("PATCH /api/expenses/{id}", protected(s.handleUpdateExpense))
-	mux.Handle("DELETE /api/expenses/{id}", protected(s.handleDeleteExpense))
+	mux.Handle("POST /api/expenses", write(s.handleCreateExpense))
+	mux.Handle("PATCH /api/expenses/{id}", write(s.handleUpdateExpense))
+	mux.Handle("DELETE /api/expenses/{id}", write(s.handleDeleteExpense))
 
 	return mux
 }

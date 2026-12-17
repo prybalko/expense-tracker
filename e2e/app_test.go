@@ -4,6 +4,8 @@ import (
 	"expense-tracker/internal/auth"
 	"expense-tracker/internal/storage"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,8 +51,7 @@ func (s *E2ETestSuite) SetupTest() {
 	db.Close()
 
 	ctx, err := s.browser.NewContext(playwright.BrowserNewContextOptions{
-		// Block the SW so hard navigations hit the network, not a stale cache.
-		ServiceWorkers: playwright.ServiceWorkerPolicyBlock,
+		ServiceWorkers: playwright.ServiceWorkerPolicyAllow,
 	})
 	s.Require().NoError(err, "could not create context")
 
@@ -65,7 +66,7 @@ func (s *E2ETestSuite) SetupTest() {
 
 func (s *E2ETestSuite) TearDownTest() {
 	if s.page != nil {
-		s.page.Close()
+		s.page.Context().Close()
 	}
 }
 
@@ -135,6 +136,10 @@ func (s *E2ETestSuite) TestServiceWorkerNavigationAfterCacheEviction() {
 }
 
 func (s *E2ETestSuite) TestCompleteUserFlow() {
+	s.completeUserFlow()
+}
+
+func (s *E2ETestSuite) completeUserFlow() {
 	s.login()
 
 	err := s.expect.Locator(s.page.Locator(tid("hero-label"))).ToHaveText("spent this month")
@@ -549,7 +554,7 @@ func (s *E2ETestSuite) TestFeedSyncPicksUpServerSideInserts() {
 	s.Require().NoError(err, "could not insert expense out-of-band")
 	db.Close()
 
-	// Goto is a hard navigation, so this checks the full-list fetch, not the in-memory diff.
+	// A hard navigation restores the local snapshot and catches up from its cursor.
 	_, err = s.page.Goto(appURL + "/insights")
 	s.Require().NoError(err, "failed to navigate away from feed")
 	_, err = s.page.Goto(appURL)
@@ -604,12 +609,12 @@ func (s *E2ETestSuite) TestFeedTabSwitchDoesNotFireSync() {
 	err := s.expect.Locator(s.page.Locator(tid("feed-screen"))).ToBeVisible()
 	s.Require().NoError(err, "feed should be visible after login")
 
-	changesCalls := 0
-	err = s.page.Route("**/api/expenses/changes**", func(route playwright.Route) {
-		changesCalls++
-		_ = route.Continue()
+	var changesCalls atomic.Int32
+	s.page.Context().OnRequest(func(req playwright.Request) {
+		if strings.HasPrefix(req.URL(), appURL+"/api/expenses/changes") {
+			changesCalls.Add(1)
+		}
 	})
-	s.Require().NoError(err, "failed to install /changes route counter")
 
 	err = s.page.Locator(tid("tab-insights")).Click()
 	s.Require().NoError(err, "failed to switch to insights")
@@ -622,8 +627,7 @@ func (s *E2ETestSuite) TestFeedTabSwitchDoesNotFireSync() {
 
 	// Margin for a microtask-scheduled request to reach the counter.
 	time.Sleep(150 * time.Millisecond)
-	s.Require().Equal(0, changesCalls,
-		"tab toggle must not call /api/expenses/changes — got %d call(s)", changesCalls)
+	s.Require().Zero(changesCalls.Load(), "tab toggle must not call /api/expenses/changes")
 }
 
 func (s *E2ETestSuite) TestDeleteThenReinsertSameTuple() {

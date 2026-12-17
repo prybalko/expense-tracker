@@ -1,69 +1,55 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, act, cleanup } from "@testing-library/react";
-
-const { mockSync, mockExpenses } = vi.hoisted(() => ({
-  mockSync: { mutate: vi.fn(), isPending: false },
-  mockExpenses: { isSuccess: false },
-}));
-
-vi.mock("../hooks/useExpenses", () => ({
-  useSyncExpenses: () => mockSync,
-  useAllExpenses: () => mockExpenses,
-}));
-vi.mock("../hooks/useErrorBanner", () => ({
-  useErrorBanner: () => ({ showError: vi.fn(), clear: vi.fn() }),
-}));
-
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { render, cleanup, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { ResumeSync } from "./ResumeSync";
+import { ErrorBannerProvider } from "../hooks/useErrorBanner";
+import { expensesQueryKey } from "../hooks/useExpenses";
+import { listChanges, listExpenses } from "../api/expenses";
+import { saveSnapshot } from "../api/snapshot";
 
-function flushBurst() {
-  vi.advanceTimersByTime(60);
+vi.mock("../api/expenses");
+vi.mock("../api/snapshot");
+
+const initial = { generation: "base", items: [], serverTime: "2026-12-01T10:00:00Z" };
+const delta = { generation: "new", updated: [], deletedIds: [], serverTime: "2026-12-01T10:01:00Z" };
+
+function mount(cached: boolean) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (cached) client.setQueryData(expensesQueryKey, initial);
+  vi.mocked(listExpenses).mockResolvedValue(initial);
+  vi.mocked(listChanges).mockResolvedValue(delta);
+  render(
+    <QueryClientProvider client={client}>
+      <ErrorBannerProvider>
+        <MemoryRouter><ResumeSync /></MemoryRouter>
+      </ErrorBannerProvider>
+    </QueryClientProvider>,
+  );
 }
 
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
 describe("ResumeSync", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    mockSync.mutate.mockReset();
-    mockSync.isPending = false;
-    mockExpenses.isSuccess = false;
-  });
-  afterEach(() => {
-    cleanup();
-    vi.useRealTimers();
+  it("only requests changes on a cached launch and saves the advanced cursor", async () => {
+    mount(true);
+    await waitFor(() => expect(saveSnapshot).toHaveBeenCalledWith({
+      items: [], serverTime: delta.serverTime, generation: delta.generation,
+    }));
+    expect(listChanges).toHaveBeenCalledWith(initial, expect.any(AbortSignal));
+    expect(listExpenses).not.toHaveBeenCalled();
   });
 
-  it("fires a delta sync when the app resumes (on any route)", () => {
-    render(<ResumeSync />);
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-      flushBurst();
-    });
-    expect(mockSync.mutate).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not start a second sync while one is in flight", () => {
-    mockSync.isPending = true;
-    render(<ResumeSync />);
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-      flushBurst();
-    });
-    expect(mockSync.mutate).not.toHaveBeenCalled();
-  });
-
-  it("fires a one-shot catch-up sync after the initial load, only once", () => {
-    mockExpenses.isSuccess = true;
-    const { rerender } = render(<ResumeSync />);
-    expect(mockSync.mutate).toHaveBeenCalledTimes(1);
-
-    rerender(<ResumeSync />);
-    expect(mockSync.mutate).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not run the catch-up sync until the initial load succeeds", () => {
-    mockExpenses.isSuccess = false;
-    render(<ResumeSync />);
-    expect(mockSync.mutate).not.toHaveBeenCalled();
+  it("fetches a missing snapshot once and syncs on resume", async () => {
+    mount(false);
+    await waitFor(() => expect(saveSnapshot).toHaveBeenCalledWith(initial));
+    expect(listChanges).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(listChanges).toHaveBeenCalledTimes(1));
+    expect(listExpenses).toHaveBeenCalledTimes(1);
   });
 });

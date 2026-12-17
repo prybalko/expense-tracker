@@ -128,16 +128,61 @@ func (db *DB) ListExpenses(limit, offset int) ([]models.Expense, error) {
 
 // ListExpensesAll returns every live expense of all users, newest first.
 func (db *DB) ListExpensesAll() ([]models.Expense, error) {
-	rows, err := db.conn.Query(
-		`SELECT ` + expenseColumns + ` FROM expenses
-		 WHERE deleted_at IS NULL
-		 ORDER BY date DESC, id DESC`,
-	)
+	ledger, err := db.ReadLedger("")
+	return ledger.Updated, err
+}
+
+// Ledger contains a consistent snapshot or the changes since a previous snapshot.
+type Ledger struct {
+	Generation string
+	Updated    []models.Expense
+	DeletedIDs []int64
+}
+
+// ReadLedger reads the marker and rows in one SQLite snapshot. An unknown
+// marker returns sql.ErrNoRows so a client can replace its local copy.
+func (db *DB) ReadLedger(after string) (Ledger, error) {
+	tx, err := db.conn.Begin()
 	if err != nil {
-		return nil, err
+		return Ledger{}, err
+	}
+	defer tx.Rollback()
+	var result Ledger
+	if err := tx.QueryRow(latestGeneration).Scan(&result.Generation); err != nil {
+		return Ledger{}, err
+	}
+	if after == result.Generation {
+		return result, nil
+	}
+
+	where := "deleted_at IS NULL"
+	var args []any
+	if after != "" {
+		var seq int64
+		if err := tx.QueryRow("SELECT seq FROM ledger_generations WHERE token = ?", after).Scan(&seq); err != nil {
+			return Ledger{}, err
+		}
+		where = "id IN (SELECT expense_id FROM ledger_generations WHERE seq > ?)"
+		args = append(args, seq)
+	}
+	rows, err := tx.Query("SELECT "+expenseColumns+", deleted_at IS NOT NULL FROM expenses WHERE "+where+" ORDER BY date DESC, id DESC", args...)
+	if err != nil {
+		return Ledger{}, err
 	}
 	defer rows.Close()
-	return scanExpenses(rows)
+	for rows.Next() {
+		var e models.Expense
+		var deleted bool
+		if err := rows.Scan(&e.ID, &e.Amount, &e.Description, &e.Category, &e.Date, &e.UserID, &e.UpdatedAt, &deleted); err != nil {
+			return Ledger{}, err
+		}
+		if deleted {
+			result.DeletedIDs = append(result.DeletedIDs, e.ID)
+		} else {
+			result.Updated = append(result.Updated, e)
+		}
+	}
+	return result, rows.Err()
 }
 
 // ListExpensesChangedSince returns live rows updated after since and ids deleted after since.
