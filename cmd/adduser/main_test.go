@@ -17,7 +17,7 @@ func TestRun_Success(t *testing.T) {
 	stderr := new(bytes.Buffer)
 	stdin := new(bytes.Buffer)
 
-	args := []string{"-user", "testuser", "-password", "secret", "-db", dbPath}
+	args := []string{"-user", " testuser ", "-password", "secret", "-db", dbPath}
 	err := run(args, stdin, stdout, stderr)
 	require.NoError(t, err)
 

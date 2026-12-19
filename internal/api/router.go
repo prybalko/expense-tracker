@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"expense-tracker/internal/auth"
@@ -18,6 +19,7 @@ type Server struct {
 	ipLimiter      *limiter
 	userLimiter    *limiter
 	loginSlots     chan struct{}
+	lastLimitLog   atomic.Int64
 	checkPassword  func(password, hash string) bool
 
 	// renewMu/lastRenewal single-flight session renewal writes.

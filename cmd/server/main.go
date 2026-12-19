@@ -31,7 +31,7 @@ func bootstrapUser(db *storage.DB) {
 		return // Users already exist
 	}
 
-	username := os.Getenv("ADMIN_USER")
+	username := strings.TrimSpace(os.Getenv("ADMIN_USER"))
 	password := os.Getenv("ADMIN_PASSWORD")
 
 	if username == "" || password == "" {

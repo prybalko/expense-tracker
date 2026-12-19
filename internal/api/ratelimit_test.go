@@ -74,11 +74,7 @@ func TestLimiterExpiry(t *testing.T) {
 	l, clock := newTestLimiter()
 	failN(l, "k", loginUserThreshold)
 	clock.advance(loginBaseBlock + loginIdleTTL)
-	l.retryAfter("k")
-	if _, ok := l.m["k"]; ok {
-		t.Fatal("entry not expired")
-	}
-	l.fail("k")
+	failN(l, "k", loginUserThreshold-1)
 	if wait := l.retryAfter("k"); wait != 0 {
 		t.Fatalf("failure after expiry: got %v want 0", wait)
 	}
@@ -112,6 +108,10 @@ func TestClientIP(t *testing.T) {
 	}{
 		{"trusted proxy uses rightmost xff", "172.18.0.2:5000", []string{"1.1.1.1, 203.0.113.7"}, "203.0.113.7"},
 		{"trusted proxy uses last xff header", "10.1.2.3:5000", []string{"1.1.1.1", "203.0.113.7"}, "203.0.113.7"},
+		{"proxy chain", "10.1.2.3:5000", []string{"1.1.1.1, 203.0.113.7, 172.18.0.2"}, "203.0.113.7"},
+		{"chain across headers", "10.1.2.3:5000", []string{"2001:db8::1", "172.18.0.2"}, "2001:db8::1"},
+		{"invalid middle hop", "10.1.2.3:5000", []string{"1.1.1.1, invalid, 172.18.0.2"}, "172.18.0.2"},
+		{"zone rejected", "10.1.2.3:5000", []string{"fe80::1%eth0"}, "10.1.2.3"},
 		{"trusted proxy without xff", "10.1.2.3:5000", nil, "10.1.2.3"},
 		{"untrusted peer ignores xff", "198.51.100.9:5000", []string{"203.0.113.7"}, "198.51.100.9"},
 		{"malformed xff falls back", "10.1.2.3:5000", []string{"203.0.113.7, not-an-ip"}, "10.1.2.3"},

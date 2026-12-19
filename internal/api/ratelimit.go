@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,16 +14,15 @@ const (
 	loginUserThreshold = 5
 	loginIPThreshold   = 20
 	loginBaseBlock     = time.Second
-	loginMaxBlock      = 15 * time.Minute
+	loginMaxBlock      = time.Minute
 	loginIdleTTL       = 15 * time.Minute
 	loginMaxKeys       = 10000
 	loginMaxConcurrent = 2
-	maxUsernameLen     = 128
 )
 
 type failures struct {
 	count int
-	last  time.Time
+	until time.Time
 }
 
 type limiter struct {
@@ -40,23 +40,28 @@ func newLimiter(threshold int, now func() time.Time) *limiter {
 func (l *limiter) retryAfter(key string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.now()
-	f, ok := l.get(key, now)
-	if !ok {
-		return 0
-	}
-	return max(0, l.blockedUntil(f).Sub(now))
+	return max(0, l.m[key].until.Sub(l.now()))
 }
 
 func (l *limiter) fail(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	f, ok := l.get(key, now)
-	if !ok {
-		l.makeRoom(now)
+	f, ok := l.m[key]
+	if !ok && len(l.m) >= l.maxKeys {
+		l.evict(now)
 	}
-	l.m[key] = failures{count: f.count + 1, last: now}
+	if !now.Before(f.until.Add(loginIdleTTL)) {
+		f.count = 0
+	}
+	f.count++
+	f.until = now
+	if f.count >= l.threshold {
+		// Cap the shift before multiplying a duration.
+		delay := loginBaseBlock << min(f.count-l.threshold, 30)
+		f.until = now.Add(min(delay, loginMaxBlock))
+	}
+	l.m[key] = f
 }
 
 func (l *limiter) reset(key string) {
@@ -65,32 +70,12 @@ func (l *limiter) reset(key string) {
 	delete(l.m, key)
 }
 
-func (l *limiter) blockedUntil(f failures) time.Time {
-	if f.count < l.threshold {
-		return f.last
-	}
-	// Clamp the shift: large shifts overflow Duration.
-	shift := min(f.count-l.threshold, 30)
-	return f.last.Add(min(loginBaseBlock<<shift, loginMaxBlock))
-}
-
-func (l *limiter) get(key string, now time.Time) (failures, bool) {
-	f, ok := l.m[key]
-	if ok && !now.Before(l.blockedUntil(f).Add(loginIdleTTL)) {
-		delete(l.m, key)
-		return failures{}, false
-	}
-	return f, ok
-}
-
-func (l *limiter) makeRoom(now time.Time) {
-	if len(l.m) < l.maxKeys {
-		return
-	}
-	oldest := ""
-	for k := range l.m {
-		f, ok := l.get(k, now)
-		if ok && (oldest == "" || f.last.Before(l.m[oldest].last)) {
+func (l *limiter) evict(now time.Time) {
+	var oldest string
+	for k, f := range l.m {
+		if !now.Before(f.until.Add(loginIdleTTL)) {
+			delete(l.m, k)
+		} else if oldest == "" || f.until.Before(l.m[oldest].until) {
 			oldest = k
 		}
 	}
@@ -122,16 +107,22 @@ func clientIP(r *http.Request, trusted []netip.Prefix) string {
 		return r.RemoteAddr
 	}
 	addr := peer.Addr().Unmap()
-	xff := r.Header.Values("X-Forwarded-For")
-	if len(xff) == 0 || !inPrefixes(addr, trusted) {
+	if !inPrefixes(addr, trusted) {
 		return addr.String()
 	}
-	parts := strings.Split(xff[len(xff)-1], ",")
-	ip, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1]))
-	if err != nil {
-		return addr.String()
+	for _, header := range slices.Backward(r.Header.Values("X-Forwarded-For")) {
+		for _, part := range slices.Backward(strings.Split(header, ",")) {
+			ip, err := netip.ParseAddr(strings.TrimSpace(part))
+			if err != nil || ip.Zone() != "" {
+				return addr.String()
+			}
+			addr = ip.Unmap()
+			if !inPrefixes(addr, trusted) {
+				return addr.String()
+			}
+		}
 	}
-	return ip.Unmap().String()
+	return addr.String()
 }
 
 func inPrefixes(addr netip.Addr, prefixes []netip.Prefix) bool {

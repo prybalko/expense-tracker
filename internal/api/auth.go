@@ -1,8 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -45,26 +47,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(username) > maxUsernameLen {
-		writeError(w, http.StatusBadRequest, "invalid username or password")
-		return
-	}
-
-	// Check the limiter only after taking a slot, so a burst cannot pass it in parallel.
+	ip := clientIP(r, s.trustedProxies)
 	select {
 	case s.loginSlots <- struct{}{}:
 		defer func() { <-s.loginSlots }()
-	case <-r.Context().Done():
+	default:
+		s.rejectLogin(w, ip, time.Second)
 		return
 	}
 
-	ip := clientIP(r, s.trustedProxies)
-	if wait := max(s.ipLimiter.retryAfter(ip), s.userLimiter.retryAfter(username)); wait > 0 {
-		secs := int(math.Ceil(wait.Seconds()))
-		//nolint:gosec // Log injection mitigated by quoting
-		log.Printf("api: login blocked ip=%q user=%q retry_after=%ds", ip, username, secs)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		writeError(w, http.StatusTooManyRequests, "too many login attempts, try again later")
+	// Keep limiter keys fixed-size without restricting existing usernames.
+	digest := sha256.Sum256([]byte(username))
+	userKey := string(digest[:])
+	if wait := max(s.ipLimiter.retryAfter(ip), s.userLimiter.retryAfter(userKey)); wait > 0 {
+		s.rejectLogin(w, ip, wait)
 		return
 	}
 
@@ -80,11 +76,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.checkPassword(req.Password, hash) || err != nil {
 		s.ipLimiter.fail(ip)
-		s.userLimiter.fail(username)
+		s.userLimiter.fail(userKey)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	s.userLimiter.reset(username)
+	s.userLimiter.reset(userKey)
 
 	token, err := auth.GenerateSessionToken()
 	if err != nil {
@@ -102,6 +98,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	auth.SetSessionCookie(w, token, s.secureCookie)
 	writeJSON(w, http.StatusOK, userResponse{ID: user.ID, Username: user.Username})
+}
+
+func (s *Server) rejectLogin(w http.ResponseWriter, ip string, wait time.Duration) {
+	seconds := int(math.Ceil(wait.Seconds()))
+	now := time.Now().Unix()
+	if last := s.lastLimitLog.Load(); now-last >= 60 && s.lastLimitLog.CompareAndSwap(last, now) {
+		//nolint:gosec // IP is quoted.
+		log.Printf("api: login throttled ip=%q retry_after=%ds", ip, seconds)
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Too many login attempts. Try again in %ds.", seconds))
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
