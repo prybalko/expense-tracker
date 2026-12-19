@@ -68,30 +68,24 @@ go build -o expense-tracker ./cmd/server
 
 ## Configuration
 
-| Variable              | Default       | Purpose                                                        |
-| :-------------------- | :------------ | :------------------------------------------------------------- |
-| `PORT`                | `8080`        | HTTP port                                                      |
-| `DB_PATH`             | `expenses.db` | SQLite file                                                    |
-| `SECURE_COOKIE`       | `false`       | Set for HTTPS deployments                                      |
-| `ADMIN_USER`          | `admin`       | Bootstrap admin (created on first run)                         |
-| `ADMIN_PASSWORD`      | *random*      | Printed to logs if unset                                       |
-| `TRUSTED_PROXY_CIDRS` | *empty*       | Comma-separated proxy CIDRs whose `X-Forwarded-For` is trusted |
+| Variable         | Default       | Purpose                                |
+| :--------------- | :------------ | :------------------------------------- |
+| `PORT`           | `8080`        | HTTP port                              |
+| `DB_PATH`        | `expenses.db` | SQLite file                            |
+| `SECURE_COOKIE`  | `false`       | Set for HTTPS deployments              |
+| `ADMIN_USER`     | `admin`       | Bootstrap admin (created on first run) |
+| `ADMIN_PASSWORD` | *random*      | Printed to logs if unset               |
 
 ## Login limits
 
-After five failures for a username or 20 for an IP, the wait starts at one
-second and doubles after each further failure, up to one minute. A successful
-login clears the username counter. Counters expire after 15 idle minutes
-following the wait and reset on restart. Each server runs up to two password
-checks at once. Both throttled and excess requests return HTTP 429 with
-`Retry-After` in seconds.
+After five failures for a username, the wait starts at one second and
+doubles after each further failure, up to one minute. A successful login
+clears the counter. Counters expire after 15 idle minutes following the wait
+and reset on restart. Each server runs up to two password checks at once.
+Both throttled and excess requests return HTTP 429 with `Retry-After` in seconds.
 
-For direct connections, leave `TRUSTED_PROXY_CIDRS` empty. Behind a reverse
-proxy, set it to the addresses of your own proxies (for example
-`192.0.2.10/32,192.0.2.11/32`). Each proxy must append the connecting IP to
-`X-Forwarded-For` or replace the header with a verified client IP. The server
-walks the chain from the right and stops at the first untrusted address.
-Without this setting, clients behind a proxy share its IP limit.
+For public deployments, also rate-limit `POST /api/auth/login` per client IP
+at the reverse proxy. The app applies the username limit across all IPs.
 
 ## Snapshot recovery
 

@@ -47,20 +47,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r, s.trustedProxies)
 	select {
 	case s.loginSlots <- struct{}{}:
 		defer func() { <-s.loginSlots }()
 	default:
-		s.rejectLogin(w, ip, time.Second)
+		s.rejectLogin(w, time.Second)
 		return
 	}
 
 	// Keep limiter keys fixed-size without restricting existing usernames.
 	digest := sha256.Sum256([]byte(username))
 	userKey := string(digest[:])
-	if wait := max(s.ipLimiter.retryAfter(ip), s.userLimiter.retryAfter(userKey)); wait > 0 {
-		s.rejectLogin(w, ip, wait)
+	if wait := s.userLimiter.retryAfter(userKey); wait > 0 {
+		s.rejectLogin(w, wait)
 		return
 	}
 
@@ -75,7 +74,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		hash = user.PasswordHash
 	}
 	if !s.checkPassword(req.Password, hash) || err != nil {
-		s.ipLimiter.fail(ip)
 		s.userLimiter.fail(userKey)
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
@@ -100,12 +98,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, userResponse{ID: user.ID, Username: user.Username})
 }
 
-func (s *Server) rejectLogin(w http.ResponseWriter, ip string, wait time.Duration) {
+func (s *Server) rejectLogin(w http.ResponseWriter, wait time.Duration) {
 	seconds := int(math.Ceil(wait.Seconds()))
 	now := time.Now().Unix()
 	if last := s.lastLimitLog.Load(); now-last >= 60 && s.lastLimitLog.CompareAndSwap(last, now) {
-		//nolint:gosec // IP is quoted.
-		log.Printf("api: login throttled ip=%q retry_after=%ds", ip, seconds)
+		log.Printf("api: login throttled retry_after=%ds", seconds)
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Too many login attempts. Try again in %ds.", seconds))

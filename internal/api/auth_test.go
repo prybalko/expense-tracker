@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -217,17 +216,6 @@ func TestLoginLongUsernames(t *testing.T) {
 	}
 	if rec := env.login(prefix+"b", "hunter2"); rec.Code != http.StatusOK {
 		t.Fatalf("distinct long username: got %d want 200", rec.Code)
-	}
-}
-
-func TestLoginPerIPLimit(t *testing.T) {
-	env := newTestEnv(t)
-	env.spyPasswords()
-	for i := range loginIPThreshold {
-		env.login(fmt.Sprintf("user%d", i), "wrong")
-	}
-	if rec := env.login("alice", "hunter2"); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("got %d want 429", rec.Code)
 	}
 }
 

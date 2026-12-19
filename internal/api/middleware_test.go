@@ -59,7 +59,7 @@ func TestAuthMiddlewareConcurrentAppOpen(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 
-	srv := httptest.NewServer(NewRouter(db, false, nil))
+	srv := httptest.NewServer(NewRouter(db, false))
 	t.Cleanup(srv.Close)
 
 	since := time.Now().UTC().Format(time.RFC3339)

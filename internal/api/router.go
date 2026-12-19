@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,14 +12,12 @@ import (
 
 // Server bundles the dependencies the JSON handlers need.
 type Server struct {
-	db             *storage.DB
-	secureCookie   bool
-	trustedProxies []netip.Prefix
-	ipLimiter      *limiter
-	userLimiter    *limiter
-	loginSlots     chan struct{}
-	lastLimitLog   atomic.Int64
-	checkPassword  func(password, hash string) bool
+	db            *storage.DB
+	secureCookie  bool
+	userLimiter   *limiter
+	loginSlots    chan struct{}
+	lastLimitLog  atomic.Int64
+	checkPassword func(password, hash string) bool
 
 	// renewMu/lastRenewal single-flight session renewal writes.
 	renewMu     sync.Mutex
@@ -28,22 +25,20 @@ type Server struct {
 }
 
 // NewServer constructs a Server.
-func NewServer(db *storage.DB, secureCookie bool, trustedProxies []netip.Prefix) *Server {
+func NewServer(db *storage.DB, secureCookie bool) *Server {
 	return &Server{
-		db:             db,
-		secureCookie:   secureCookie,
-		trustedProxies: trustedProxies,
-		ipLimiter:      newLimiter(loginIPThreshold, time.Now),
-		userLimiter:    newLimiter(loginUserThreshold, time.Now),
-		loginSlots:     make(chan struct{}, loginMaxConcurrent),
-		checkPassword:  auth.CheckPassword,
-		lastRenewal:    make(map[string]time.Time),
+		db:            db,
+		secureCookie:  secureCookie,
+		userLimiter:   newLimiter(time.Now),
+		loginSlots:    make(chan struct{}, loginMaxConcurrent),
+		checkPassword: auth.CheckPassword,
+		lastRenewal:   make(map[string]time.Time),
 	}
 }
 
 // NewRouter wires every /api/* route.
-func NewRouter(db *storage.DB, secureCookie bool, trustedProxies []netip.Prefix) http.Handler {
-	s := NewServer(db, secureCookie, trustedProxies)
+func NewRouter(db *storage.DB, secureCookie bool) http.Handler {
+	s := NewServer(db, secureCookie)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
