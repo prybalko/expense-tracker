@@ -76,6 +76,17 @@ go build -o expense-tracker ./cmd/server
 | `ADMIN_USER`     | `admin`       | Bootstrap admin (created on first run) |
 | `ADMIN_PASSWORD` | *random*      | Printed to logs if unset               |
 
+## Login limits
+
+After five failures for a username, the wait starts at one second and
+doubles after each further failure, up to one minute. A successful login
+clears the counter. Counters expire after 15 idle minutes following the wait
+and reset on restart. Each server runs up to two password checks at once.
+Both throttled and excess requests return HTTP 429 with `Retry-After` in seconds.
+
+For public deployments, also rate-limit `POST /api/auth/login` per client IP
+at the reverse proxy. The app applies the username limit across all IPs.
+
 ## Snapshot recovery
 
 The first online launch after a snapshot format change downloads the ledger
