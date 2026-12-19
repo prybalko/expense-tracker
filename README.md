@@ -24,9 +24,12 @@ your iOS home screen.
 
 ## Highlights
 
-- **Read-only offline** — service worker caches the expenses list so past
-  spending stays browsable on the subway; writes require connectivity and
-  fail visibly when offline.
+- **Read-only offline** — the service worker caches the app shell. The app
+  saves expenses and the sync cursor together in Cache Storage. Offline
+  writes fail immediately and require an explicit retry.
+- **Delta sync** — cached launches, pull-to-refresh, and reconnects request
+  changes since the last sync. Delta requests time out after 10 seconds
+  and can be retried manually.
 - **Installable PWA** — standalone display, custom icons, safe-area
   aware.
 - **Quick entry** — bespoke numpad keyed for fast logging.
@@ -58,7 +61,7 @@ Open <http://localhost:5173>.
 ### Production build
 
 ```bash
-cd web/app && npm run build          # outputs web/dist/, embedded by Go
+npm --prefix web/app run build       # outputs web/dist/, embedded by Go
 go build -o expense-tracker ./cmd/server
 ./expense-tracker
 ```
@@ -73,6 +76,15 @@ go build -o expense-tracker ./cmd/server
 | `ADMIN_USER`     | `admin`       | Bootstrap admin (created on first run) |
 | `ADMIN_PASSWORD` | *random*      | Printed to logs if unset               |
 
+## Snapshot recovery
+
+The first online launch after a snapshot format change downloads the ledger
+once. SQLite records a random marker and the affected expense ID in commit
+order, so clock corrections cannot hide changes. After restoring a backup,
+devices with markers absent from that backup automatically
+reload the ledger once. A cursor ahead of the server clock also triggers a
+reload. Ordinary restarts and new expense entries keep using delta sync.
+
 ## Users
 
 ```bash
@@ -82,12 +94,13 @@ go run ./cmd/adduser -user <name> -password <pw> [-db expenses.db]
 ## Testing
 
 ```bash
-go test ./...                        # backend + handlers
-cd web/app && npm run build          # typecheck + frontend build
+go test ./cmd/... ./internal/...     # backend + handlers
+npm --prefix web/app test
+npm --prefix web/app run build       # typecheck + frontend build
 
 # E2E (Playwright via Go) — first time only:
 go install github.com/playwright-community/playwright-go/cmd/playwright@v0.5200.1
-playwright install                   # add --with-deps on Linux
+playwright install chromium webkit   # add --with-deps on Linux
 go test -v ./e2e/...
 ```
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 // Touch-only: desktop has no pull gesture.
 
@@ -151,14 +151,4 @@ export function useSyncOnVisible(callback: () => void): void {
       if (burstTimer) clearTimeout(burstTimer);
     };
   }, []);
-}
-
-export function useStableCallback<TArgs extends unknown[], TRet>(
-  fn: (...args: TArgs) => TRet,
-): (...args: TArgs) => TRet {
-  const ref = useRef(fn);
-  useEffect(() => {
-    ref.current = fn;
-  }, [fn]);
-  return useCallback((...args: TArgs) => ref.current(...args), []);
 }

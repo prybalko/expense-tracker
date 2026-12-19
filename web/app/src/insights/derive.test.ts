@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deriveInsights, deriveYearInsights, expensesForCategory } from './derive';
+import { deriveInsights, deriveYearInsights } from './derive';
 import type { Expense } from '../types';
 
 function exp(
@@ -44,18 +44,27 @@ describe('deriveInsights', () => {
   });
 });
 
-describe('expensesForCategory', () => {
-  it('should filter expenses by category and month', () => {
-    const expenses: Expense[] = [
-      { id: 1, amount: 10, category: 'Groceries', date: '2023-05-01', description: '', updated_at: '2023-05-01T00:00:00Z' },
-      { id: 2, amount: 20, category: 'Transport', date: '2023-05-02', description: '', updated_at: '2023-05-02T00:00:00Z' },
-      { id: 3, amount: 15, category: 'Groceries', date: '2023-06-03', description: '', updated_at: '2023-06-03T00:00:00Z' }, // wrong month
-    ];
+it('compares the same elapsed days across a shorter previous month', () => {
+  const view = deriveInsights([
+    exp(1, 25, 'Food', '2026-03-28'),
+    exp(2, 20, 'Food', '2026-03-31'),
+    exp(3, 50, 'Food', '2026-02-28'),
+  ], 2026, 3, new Date(2026, 2, 31));
+  expect(view.total).toBe(45);
+  expect(view.percentageChange).toBe(50);
+  expect(view.isIncrease).toBe(false);
+  expect(view.categories[0].percentage).toBe(100);
+});
 
-    const filtered = expensesForCategory(expenses, 2023, 5, 'Groceries');
-    expect(filtered).toHaveLength(1);
-    expect(filtered[0].id).toBe(1);
-  });
+it('compares all of December with a completed January', () => {
+  const view = deriveInsights([
+    exp(1, 20, 'Food', '2025-12-31'),
+    exp(2, 30, 'Food', '2026-01-03'),
+  ], 2026, 1, new Date(2026, 1, 1));
+  expect(view.prevYear).toBe(2025);
+  expect(view.prevMonth).toBe(12);
+  expect(view.percentageChange).toBe(50);
+  expect(view.isIncrease).toBe(true);
 });
 
 describe('deriveYearInsights', () => {

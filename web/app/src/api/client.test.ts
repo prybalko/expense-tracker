@@ -22,6 +22,13 @@ afterEach(() => {
 });
 
 describe("request", () => {
+  it.each(["POST", "PATCH", "DELETE"] as const)("rejects %s immediately offline", async (method) => {
+    vi.stubGlobal("navigator", { onLine: false });
+    vi.stubGlobal("fetch", vi.fn());
+    await expect(request("/api/expenses", { method })).rejects.toBeInstanceOf(NetworkError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("maps a transport failure to NetworkError", async () => {
     stubFetch(() => Promise.reject(new TypeError("Load failed")));
 
@@ -93,4 +100,26 @@ describe("request", () => {
     expect(err).not.toBeInstanceOf(ApiError);
     expect((err as DOMException).name).toBe("AbortError");
   });
+});
+
+it("times out a delta after ten seconds and sends the generation", async () => {
+  const { listChanges } = await import("./expenses");
+  vi.useFakeTimers();
+  try {
+    stubFetch(hangUntilAborted);
+    const pending = listChanges({
+      items: [], serverTime: "2026-12-01T10:00:00Z", generation: "current", baseGeneration: "previous",
+    }, new AbortController().signal);
+    const check = expect(pending).rejects.toMatchObject({ status: 0 });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/[/]api[/]expenses[/]changes[?]since=.*&after=previous$/),
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Ledger-Generation": "current" }) }),
+    );
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await check;
+  } finally {
+    vi.useRealTimers();
+  }
 });

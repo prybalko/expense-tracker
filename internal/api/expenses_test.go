@@ -673,3 +673,62 @@ func TestHandleListChangesResendsLateCommits(t *testing.T) {
 		t.Fatalf("expected the late row to be re-sent, got %+v", resp.Updated)
 	}
 }
+
+func TestLedgerGenerationProtocol(t *testing.T) {
+	env := newTestEnv(t)
+	router := env.router()
+	call := func(method, path, generation string, body any) *httptest.ResponseRecorder {
+		req := env.authedRequest(method, path, body)
+		req.Header.Set(generationHeader, generation)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	var page listExpensesResponse
+	decodeBody(t, call(http.MethodGet, "/api/expenses", "", nil), &page)
+	if page.Generation == "" {
+		t.Fatal("missing generation in snapshot")
+	}
+	create := call(http.MethodPost, "/api/expenses", page.Generation, map[string]any{"amount": 12, "category": "Food"})
+	if create.Code != http.StatusCreated {
+		t.Fatal(create.Body.String())
+	}
+	gen := create.Header().Get(generationHeader)
+	if gen == "" || gen == page.Generation {
+		t.Fatal("expected a new generation after create")
+	}
+	var row models.Expense
+	decodeBody(t, create, &row)
+	path := "/api/expenses/changes?since=" + page.ServerTime
+	var changes changesResponse
+	decodeBody(t, call(http.MethodGet, path, page.Generation, nil), &changes)
+	if changes.Generation != gen || len(changes.Updated) != 1 {
+		t.Fatalf("previous generation should receive delta: %+v", changes)
+	}
+
+	var unchanged, afterWrite changesResponse
+	decodeBody(t, call(http.MethodGet, path, gen, nil), &unchanged)
+	decodeBody(t, call(http.MethodGet, path+"&after="+page.Generation, gen, nil), &afterWrite)
+	if len(unchanged.Updated) != 0 || len(afterWrite.Updated) != 1 {
+		t.Fatal("delta must start at the last complete sync, even after a local write")
+	}
+	future := formatServerTime(time.Now().Add(time.Hour))
+	for _, rec := range []*httptest.ResponseRecorder{
+		call(http.MethodGet, path, "missing", nil),
+		call(http.MethodGet, path+"&after="+page.Generation, "missing", nil),
+		call(http.MethodGet, path+"&after=missing", gen, nil),
+		call(http.MethodGet, "/api/expenses/changes?since="+future, gen, nil),
+		call(http.MethodDelete, "/api/expenses/"+itoa(row.ID), "missing", nil),
+	} {
+		if rec.Code != http.StatusPreconditionFailed {
+			t.Fatalf("expected a reset, got %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if _, err := env.db.GetExpense(row.ID); err != nil {
+		t.Fatalf("stale delete affected the restored row: %v", err)
+	}
+	remove := call(http.MethodDelete, "/api/expenses/"+itoa(row.ID), gen, nil)
+	if token := remove.Header().Get(generationHeader); remove.Code != http.StatusNoContent || token == "" || token == gen {
+		t.Fatalf("delete response: status %d, generation %q", remove.Code, token)
+	}
+}

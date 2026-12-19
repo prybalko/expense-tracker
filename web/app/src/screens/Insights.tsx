@@ -151,31 +151,21 @@ export function Insights() {
     return list.filter((e) => isOwnExpense(e, me));
   }, [all.data, person, me]);
 
-  const monthView = useMemo(
-    () => deriveInsights(filtered, cursor.year, cursor.month, today),
-    [filtered, cursor.year, cursor.month, today],
+  const view = useMemo(
+    () => period === "year"
+      ? deriveYearInsights(filtered, cursor.year, today)
+      : deriveInsights(filtered, cursor.year, cursor.month, today),
+    [filtered, period, cursor.year, cursor.month, today],
   );
-  const yearView = useMemo(
-    () => deriveYearInsights(filtered, cursor.year, today),
-    [filtered, cursor.year, today],
-  );
-
-  const isYear = period === "year";
-  const total = isYear ? yearView.total : monthView.total;
-  const avg = isYear ? yearView.averageSpending : monthView.averageSpending;
+  const isYear = "series" in view;
+  const { total, averageSpending: avg, hasChange, isIncrease, percentageChange } = view;
   const avgSuffix = isYear ? "per month" : "per day";
-  const hasChange = isYear ? yearView.hasChange : monthView.hasChange;
-  const isIncrease = isYear ? yearView.isIncrease : monthView.isIncrease;
-  const pctChange = isYear
-    ? yearView.percentageChange
-    : monthView.percentageChange;
-
-  const prevMonthName = MONTH_NAMES[(monthView.prevMonth - 1 + 12) % 12] ?? "";
-  const monthPrevLabel =
-    monthView.prevYear === cursor.year
+  const prevMonthName = isYear ? "" : MONTH_NAMES[view.prevMonth - 1];
+  const prevLabel = isYear
+    ? String(view.prevYear)
+    : view.prevYear === cursor.year
       ? prevMonthName
-      : `${prevMonthName} ${monthView.prevYear}`;
-  const prevLabel = isYear ? String(yearView.prevYear) : monthPrevLabel;
+      : `${prevMonthName} ${view.prevYear}`;
 
   const monthName = MONTH_NAMES[cursor.month - 1] ?? "";
   const periodLabel = isYear
@@ -219,8 +209,7 @@ export function Insights() {
       icon: cat.icon,
     };
   };
-  const monthCats = monthView.categories.map(toCat);
-  const yearCats = yearView.categories.map(toCat);
+  const cats = view.categories.map(toCat);
 
   const openCategory = (slug: string) => {
     const params = new URLSearchParams({ year: String(cursor.year) });
@@ -317,7 +306,7 @@ export function Insights() {
           {hasChange ? (
             <DeltaPill
               isIncrease={isIncrease}
-              percentageChange={pctChange}
+              percentageChange={percentageChange}
               prevLabel={prevLabel}
             />
           ) : null}
@@ -326,15 +315,15 @@ export function Insights() {
         {isYear ? (
           <>
             <MonthlyBars
-              series={yearView.series}
-              elapsed={yearView.elapsedMonths}
+              series={view.series}
+              elapsed={view.elapsedMonths}
               onMonth={jumpToMonth}
             />
             <div style={{ fontSize: 14, fontWeight: 500, padding: "20px 4px 10px" }}>
               On what
             </div>
-            {yearCats.length ? (
-              <YearCategoryRows cats={yearCats} onSelect={openCategory} />
+            {cats.length ? (
+              <YearCategoryRows cats={cats} onSelect={openCategory} />
             ) : (
               <StatusNote card style={{ padding: "20px 16px", fontSize: 14 }}>
                 No spending in this period.
@@ -342,7 +331,7 @@ export function Insights() {
             )}
           </>
         ) : (
-          <Treemap cats={monthCats} onSelect={openCategory} />
+          <Treemap cats={cats} onSelect={openCategory} />
         )}
       </div>
       <TabBar

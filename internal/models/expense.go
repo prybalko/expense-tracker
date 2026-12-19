@@ -2,7 +2,7 @@ package models
 
 import "time"
 
-// Expense is an expense row. UpdatedAt is the delta-sync cursor.
+// Expense is an expense row. Older clients use UpdatedAt for delta sync.
 type Expense struct {
 	ID          int64     `json:"id"`
 	Amount      float64   `json:"amount"`

@@ -22,6 +22,8 @@ export class NetworkError extends Error {
 type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
+  headers?: Record<string, string>;
+  onSuccessHeaders?: (headers: Headers) => void;
   query?: Record<string, string | number | undefined>;
   signal?: AbortSignal;
   // null disables the timeout.
@@ -33,12 +35,6 @@ const LOGIN_PATH = "/login";
 // iOS can leave a fetch hung forever (PWA backgrounded mid-flight, network
 // handoff); without a cap the mutation never settles.
 const DEFAULT_TIMEOUT_MS = 15_000;
-
-export const SERVER_TIME_HEADER = "X-Server-Time";
-
-export type RequestMeta = {
-  serverTime: string | null;
-};
 
 function buildUrl(path: string, query?: RequestOptions["query"]): string {
   if (!query) return path;
@@ -57,10 +53,10 @@ function redirectToLogin(): void {
   window.location.assign(LOGIN_PATH);
 }
 
-export async function requestWithMeta<T>(
+export async function request<T>(
   path: string,
   options: RequestOptions = {},
-): Promise<{ data: T; meta: RequestMeta }> {
+): Promise<T> {
   const {
     method = "GET",
     body,
@@ -68,8 +64,12 @@ export async function requestWithMeta<T>(
     signal: userSignal,
     timeoutMs = DEFAULT_TIMEOUT_MS,
   } = options;
+  if (method !== "GET" && navigator.onLine === false) {
+    throw new NetworkError("offline");
+  }
   const headers: Record<string, string> = {
     Accept: "application/json",
+    ...options.headers,
   };
   let payload: BodyInit | undefined;
   if (body !== undefined) {
@@ -127,12 +127,9 @@ export async function requestWithMeta<T>(
       throw new ApiError(401, "unauthorized", null);
     }
 
-    const meta: RequestMeta = {
-      serverTime: res.headers.get(SERVER_TIME_HEADER),
-    };
-
+    if (res.ok) options.onSuccessHeaders?.(res.headers);
     if (res.status === 204) {
-      return { data: undefined as T, meta };
+      return undefined as T;
     }
 
     const contentType = res.headers.get("content-type") ?? "";
@@ -153,19 +150,11 @@ export async function requestWithMeta<T>(
       throw new ApiError(res.status, message, parsed);
     }
 
-    return { data: parsed as T, meta };
+    return parsed as T;
   } finally {
     if (timer !== null) clearTimeout(timer);
     if (userSignal && onUserAbort) {
       userSignal.removeEventListener("abort", onUserAbort);
     }
   }
-}
-
-export async function request<T>(
-  path: string,
-  options: RequestOptions = {},
-): Promise<T> {
-  const { data } = await requestWithMeta<T>(path, options);
-  return data;
 }

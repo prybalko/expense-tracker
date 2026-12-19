@@ -20,6 +20,7 @@ const (
 	maxCategoryLength    = 64
 
 	serverTimeHeader = "X-Server-Time"
+	generationHeader = "X-Ledger-Generation"
 
 	// changesOverlap re-sends writes stamped before but committed after a
 	// cursor (they wait on the SQLite writer lock). Best effort, not a bound.
@@ -45,17 +46,19 @@ func setServerTime(w http.ResponseWriter) time.Time {
 	return now
 }
 
-// NextCursor is always null; it stays so the client's ExpensePage type is stable.
+// NextCursor is retained for older clients.
 type listExpensesResponse struct {
 	Items      []models.Expense `json:"items"`
 	NextCursor *string          `json:"nextCursor"`
 	ServerTime string           `json:"serverTime"`
+	Generation string           `json:"generation"`
 }
 
 type changesResponse struct {
 	Updated    []models.Expense `json:"updated"`
 	DeletedIDs []int64          `json:"deletedIds"`
 	ServerTime string           `json:"serverTime"`
+	Generation string           `json:"generation"`
 }
 
 func (s *Server) handleGetExpense(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +85,33 @@ func (s *Server) handleGetExpense(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, exp)
 }
 
+func (s *Server) checkGeneration(w http.ResponseWriter, r *http.Request) bool {
+	token := r.Header.Get(generationHeader)
+	if token == "" {
+		return true
+	}
+	found, err := s.db.HasGeneration(token)
+	if err != nil {
+		log.Printf("api: validate ledger generation: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return false
+	}
+	if !found {
+		writeError(w, http.StatusPreconditionFailed, "Ledger restored. Reopen this expense before saving.")
+	}
+	return found
+}
+
+func (s *Server) setWriteHeaders(w http.ResponseWriter) {
+	setServerTime(w)
+	// The write has committed. A metadata failure must not invite a replay.
+	if token, err := s.db.LedgerGeneration(); err == nil {
+		w.Header().Set(generationHeader, token)
+	} else {
+		log.Printf("api: read generation after write: %v", err)
+	}
+}
+
 // All users share one ledger, so there is intentionally no per-user filter.
 func (s *Server) handleListExpenses(w http.ResponseWriter, r *http.Request) {
 	if _, ok := auth.UserFromContext(r.Context()); !ok {
@@ -91,12 +121,13 @@ func (s *Server) handleListExpenses(w http.ResponseWriter, r *http.Request) {
 
 	// Stamped before the read so the cursor never passes a row it missed.
 	now := setServerTime(w)
-	items, err := s.db.ListExpensesAll()
+	ledger, err := s.db.ReadLedger("")
 	if err != nil {
 		log.Printf("api: list expenses: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	items := ledger.Updated
 	if items == nil {
 		items = []models.Expense{}
 	}
@@ -104,6 +135,7 @@ func (s *Server) handleListExpenses(w http.ResponseWriter, r *http.Request) {
 		Items:      items,
 		NextCursor: nil,
 		ServerTime: formatServerTime(now),
+		Generation: ledger.Generation,
 	})
 }
 
@@ -127,12 +159,37 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := setServerTime(w)
-	updated, deletedIDs, err := s.db.ListExpensesChangedSince(since.Add(-changesOverlap))
+	generation := r.Header.Get(generationHeader)
+	if generation != "" && since.After(now) {
+		writeError(w, http.StatusPreconditionFailed, "sync cursor is ahead of the server clock")
+		return
+	}
+	var ledger storage.Ledger
+	if generation != "" {
+		after := r.URL.Query().Get("after")
+		if after == "" {
+			after = generation
+		} else if !s.checkGeneration(w, r) {
+			return
+		}
+		ledger, err = s.db.ReadLedger(after)
+	} else {
+		// Older clients only send a timestamp.
+		ledger.Generation, err = s.db.LedgerGeneration()
+		if err == nil {
+			ledger.Updated, ledger.DeletedIDs, err = s.db.ListExpensesChangedSince(since.Add(-changesOverlap))
+		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusPreconditionFailed, "snapshot no longer available")
+		return
+	}
 	if err != nil {
 		log.Printf("api: list changes: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
+	updated, deletedIDs := ledger.Updated, ledger.DeletedIDs
 	if updated == nil {
 		updated = []models.Expense{}
 	}
@@ -143,6 +200,7 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 		Updated:    updated,
 		DeletedIDs: deletedIDs,
 		ServerTime: formatServerTime(now),
+		Generation: ledger.Generation,
 	})
 }
 
@@ -197,7 +255,6 @@ func (s *Server) handleCreateExpense(w http.ResponseWriter, r *http.Request) {
 	created, err := s.db.InsertExpense(req.Amount, req.Description, req.Category, date, user.ID)
 	if err != nil {
 		if errors.Is(err, storage.ErrDuplicateExpense) {
-			// 409, not 5xx, so the offline queue drops the replay instead of blocking.
 			writeError(w, http.StatusConflict, "expense already exists")
 			return
 		}
@@ -205,7 +262,7 @@ func (s *Server) handleCreateExpense(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	setServerTime(w)
+	s.setWriteHeaders(w)
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -282,7 +339,6 @@ func (s *Server) handleUpdateExpense(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.db.UpdateExpense(existing); err != nil {
 		if errors.Is(err, storage.ErrDuplicateExpense) {
-			// 409, not 5xx, so the offline queue drops the replay instead of blocking.
 			writeError(w, http.StatusConflict, "expense already exists")
 			return
 		}
@@ -290,7 +346,7 @@ func (s *Server) handleUpdateExpense(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	setServerTime(w)
+	s.setWriteHeaders(w)
 	writeJSON(w, http.StatusOK, existing)
 }
 
@@ -309,6 +365,6 @@ func (s *Server) handleDeleteExpense(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	setServerTime(w)
+	s.setWriteHeaders(w)
 	w.WriteHeader(http.StatusNoContent)
 }

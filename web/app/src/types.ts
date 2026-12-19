@@ -27,14 +27,16 @@ export type Expense = {
 
 export type ExpensePage = {
   items: Expense[];
-  nextCursor: string | null;
   serverTime: string;
+  generation: string;
+  baseGeneration?: string;
 };
 
 export type ExpenseChanges = {
   updated: Expense[];
   deletedIds: number[];
   serverTime: string;
+  generation: string;
 };
 
 export type CategoryBreakdown = {
@@ -44,44 +46,27 @@ export type CategoryBreakdown = {
   percentage: number;
 };
 
-export type ChartPoint = {
-  label: string;
-  value: number;
-};
-
-export type Insights = {
-  viewMode: "month" | "year";
+type SpendingSummary = {
   year: number;
-  month: number;
-  monthName: string;
   total: number;
   percentageChange: number;
   isIncrease: boolean;
   hasChange: boolean;
   averageSpending: number;
-  averageLabel: string;
   categories: CategoryBreakdown[];
-  chart: ChartPoint[];
-  maxChartValue: number;
-  isCurrentPeriod: boolean;
   prevYear: number;
-  prevMonth: number;
-  nextYear: number;
-  nextMonth: number;
 };
 
-export type YearInsights = {
-  year: number;
-  total: number;
-  averageSpending: number; // per elapsed month
-  series: number[]; // 12 monthly totals, index 0 = January
-  elapsedMonths: number; // 12 for a past year, current-month count for this year
-  categories: CategoryBreakdown[];
-  percentageChange: number;
-  isIncrease: boolean;
-  hasChange: boolean;
+export type Insights = SpendingSummary & {
+  monthName: string;
+  isCurrentPeriod: boolean;
+  prevMonth: number;
+};
+
+export type YearInsights = SpendingSummary & {
+  series: number[];
+  elapsedMonths: number;
   isCurrentYear: boolean;
-  prevYear: number;
 };
 
 export type CreateExpenseInput = {
@@ -96,10 +81,4 @@ export type UpdateExpenseInput = {
   description?: string;
   category?: string;
   date?: string;
-};
-
-export type InsightsQuery = {
-  view: "month" | "year";
-  year?: number;
-  month?: number;
 };
